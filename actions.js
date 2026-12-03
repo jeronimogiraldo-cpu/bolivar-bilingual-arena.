@@ -354,9 +354,15 @@
     timerId: null,
     deadlineMs: 0,
     secondsRemaining: CONFIG.SECONDS_PER_QUESTION,
+    soundEnabled: true,
   };
 
   const dom = {
+    soundToggleBtn: document.getElementById("sound-toggle-btn"),
+    soundIconOn: document.getElementById("sound-icon-on"),
+    soundIconOff: document.getElementById("sound-icon-off"),
+    soundToggleLabel: document.getElementById("sound-toggle-label"),
+
     startScreen: document.getElementById("start-screen"),
     gameScreen: document.getElementById("game-screen"),
     resultsScreen: document.getElementById("results-screen"),
@@ -398,7 +404,172 @@
   };
 
   /* ------------------------------------------------------------------------
-     4. Utilidades puras
+     4. Motor de efectos de sonido (Web Audio API sin archivos externos)
+     ------------------------------------------------------------------------ */
+  const SoundEngine = (() => {
+    let audioCtx = null;
+
+    function getContext() {
+      if (!state.soundEnabled) {
+        return null;
+      }
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) {
+        return null;
+      }
+      if (!audioCtx) {
+        audioCtx = new AudioCtx();
+      }
+      if (audioCtx.state === "suspended") {
+        audioCtx.resume().catch(() => {});
+      }
+      return audioCtx;
+    }
+
+    function scheduleTone(ctx, {
+      freq,
+      endFreq = freq,
+      type = "sine",
+      startOffset = 0,
+      duration = 0.14,
+      gainPeak = 0.14,
+    }) {
+      const startTime = ctx.currentTime + startOffset;
+      const stopTime = startTime + duration;
+      const oscillator = ctx.createOscillator();
+      const gainNode = ctx.createGain();
+
+      oscillator.type = type;
+      oscillator.frequency.setValueAtTime(freq, startTime);
+      if (endFreq !== freq) {
+        oscillator.frequency.exponentialRampToValueAtTime(
+          Math.max(20, endFreq),
+          stopTime
+        );
+      }
+
+      gainNode.gain.setValueAtTime(0.0001, startTime);
+      gainNode.gain.linearRampToValueAtTime(gainPeak, startTime + 0.015);
+      gainNode.gain.exponentialRampToValueAtTime(0.0001, stopTime);
+
+      oscillator.connect(gainNode);
+      gainNode.connect(ctx.destination);
+
+      oscillator.start(startTime);
+      oscillator.stop(stopTime + 0.02);
+    }
+
+    function playCorrect(streak) {
+      const ctx = getContext();
+      if (!ctx) {
+        return;
+      }
+      const semitoneShift = Math.min(Math.max(0, streak - 1), 4);
+      const multiplier = Math.pow(2, semitoneShift / 12);
+      scheduleTone(ctx, {
+        freq: 523.25 * multiplier,
+        type: "sine",
+        startOffset: 0,
+        duration: 0.12,
+        gainPeak: 0.15,
+      });
+      scheduleTone(ctx, {
+        freq: 659.25 * multiplier,
+        type: "triangle",
+        startOffset: 0.08,
+        duration: 0.18,
+        gainPeak: 0.14,
+      });
+    }
+
+    function playWrong() {
+      const ctx = getContext();
+      if (!ctx) {
+        return;
+      }
+      scheduleTone(ctx, {
+        freq: 233.08,
+        endFreq: 196,
+        type: "triangle",
+        startOffset: 0,
+        duration: 0.14,
+        gainPeak: 0.16,
+      });
+      scheduleTone(ctx, {
+        freq: 174.61,
+        endFreq: 138.59,
+        type: "triangle",
+        startOffset: 0.11,
+        duration: 0.22,
+        gainPeak: 0.15,
+      });
+    }
+
+    function playTimeout() {
+      const ctx = getContext();
+      if (!ctx) {
+        return;
+      }
+      const notes = [440, 349.23, 220];
+      notes.forEach((freq, index) => {
+        scheduleTone(ctx, {
+          freq,
+          type: "sawtooth",
+          startOffset: index * 0.11,
+          duration: 0.1,
+          gainPeak: 0.08,
+        });
+      });
+    }
+
+    function playVictory() {
+      const ctx = getContext();
+      if (!ctx) {
+        return;
+      }
+      const fanfare = [
+        { freq: 523.25, offset: 0, duration: 0.14, gain: 0.14 },
+        { freq: 659.25, offset: 0.1, duration: 0.14, gain: 0.14 },
+        { freq: 783.99, offset: 0.2, duration: 0.16, gain: 0.15 },
+        { freq: 1046.5, offset: 0.31, duration: 0.38, gain: 0.17 },
+      ];
+      fanfare.forEach((note) => {
+        scheduleTone(ctx, {
+          freq: note.freq,
+          type: "triangle",
+          startOffset: note.offset,
+          duration: note.duration,
+          gainPeak: note.gain,
+        });
+      });
+    }
+
+    function playToggleOn() {
+      const ctx = getContext();
+      if (!ctx) {
+        return;
+      }
+      scheduleTone(ctx, {
+        freq: 587.33,
+        endFreq: 880,
+        type: "sine",
+        startOffset: 0,
+        duration: 0.1,
+        gainPeak: 0.1,
+      });
+    }
+
+    return {
+      playCorrect,
+      playWrong,
+      playTimeout,
+      playVictory,
+      playToggleOn,
+    };
+  })();
+
+  /* ------------------------------------------------------------------------
+     5. Utilidades puras
      ------------------------------------------------------------------------ */
   function shuffleArray(items) {
     const copy = items.slice();
@@ -621,6 +792,7 @@
 
       updateHud();
       pulseStreakBadge();
+      SoundEngine.playCorrect(state.streak);
       revealFeedback(
         true,
         `¡Correcto! +${earnedPoints} pts`,
@@ -632,6 +804,7 @@
         optionButtons[selectedIndex].classList.add("is-wrong");
       }
       updateHud();
+      SoundEngine.playWrong();
       revealFeedback(
         false,
         `Incorrecto · Respuesta correcta: "${variant.answer}"`,
@@ -652,6 +825,7 @@
     const variant = getQuestionVariant(question, state.mode);
 
     updateHud();
+    SoundEngine.playTimeout();
     revealFeedback(
       false,
       `¡Tiempo agotado! Respuesta correcta: "${variant.answer}"`,
@@ -693,6 +867,10 @@
     dom.academicStat.textContent = `${academic.correct} / ${academic.total}`;
 
     showScreen(dom.resultsScreen);
+
+    if (total > 0 && state.correctCount >= Math.ceil(total / 2)) {
+      SoundEngine.playVictory();
+    }
   }
 
   function startGame() {
@@ -723,10 +901,51 @@
     showScreen(dom.startScreen);
   }
 
+  function updateSoundToggleUI() {
+    const enabled = state.soundEnabled;
+    dom.soundToggleBtn.classList.toggle("is-muted", !enabled);
+    dom.soundToggleBtn.setAttribute("aria-pressed", String(enabled));
+    dom.soundToggleBtn.setAttribute(
+      "aria-label",
+      enabled ? "Silenciar efectos de sonido" : "Activar efectos de sonido"
+    );
+    dom.soundToggleBtn.title = enabled ? "Sonido activado" : "Sonido silenciado";
+    dom.soundIconOn.hidden = !enabled;
+    dom.soundIconOff.hidden = enabled;
+    dom.soundToggleLabel.textContent = enabled ? "Sonido" : "Silencio";
+  }
+
+  function toggleSound() {
+    state.soundEnabled = !state.soundEnabled;
+    try {
+      window.localStorage.setItem("bolivarArenaSound", state.soundEnabled ? "on" : "off");
+    } catch (_) {
+      // Ignorar si localStorage no está disponible.
+    }
+    updateSoundToggleUI();
+    if (state.soundEnabled) {
+      SoundEngine.playToggleOn();
+    }
+  }
+
+  function loadSoundPreference() {
+    try {
+      const saved = window.localStorage.getItem("bolivarArenaSound");
+      if (saved === "off") {
+        state.soundEnabled = false;
+      }
+    } catch (_) {
+      // Mantener sonido activado por defecto.
+    }
+    updateSoundToggleUI();
+  }
+
   /* ------------------------------------------------------------------------
-     7. Eventos e inicialización
+     8. Eventos e inicialización
      ------------------------------------------------------------------------ */
   function bindEvents() {
+    dom.soundToggleBtn.addEventListener("click", toggleSound);
+
     dom.modeButtons.forEach((button) => {
       button.addEventListener("click", () => {
         selectMode(button.dataset.mode);
@@ -760,6 +979,7 @@
   }
 
   function init() {
+    loadSoundPreference();
     selectMode(state.mode);
     bindEvents();
     showScreen(dom.startScreen);
